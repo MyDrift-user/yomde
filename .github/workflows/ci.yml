@@ -38,7 +38,14 @@ jobs:
 
       - name: Install the package and activate the menu handler
         shell: pwsh
-        run: ./tools/check-install.ps1 -Package build\YOMDE.msix -Certificate build\YOMDE.cer
+        run: ./tools/check-install.ps1 -Package build\YOMDE.msix -Certificate build\YOMDE.cer -Screenshot "$PWD\build\windows.png"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-screenshot
+          path: build/windows.png
+          if-no-files-found: ignore
 
       - name: Test with the bundled ExifTool
         shell: pwsh

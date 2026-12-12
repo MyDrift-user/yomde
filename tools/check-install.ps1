@@ -5,7 +5,8 @@
 #>
 param(
     [Parameter(Mandatory)] [string]$Package,
-    [Parameter(Mandatory)] [string]$Certificate
+    [Parameter(Mandatory)] [string]$Certificate,
+    [string]$Screenshot
 )
 
 $ErrorActionPreference = 'Stop'
@@ -28,9 +29,17 @@ try {
     $sample = Join-Path $env:RUNNER_TEMP 'sample.txt'
     if (-not $env:RUNNER_TEMP) { $sample = Join-Path $env:TEMP 'yomde-sample.txt' }
     Set-Content $sample 'YOMDE check'
+    Set-Content -Path $sample -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
     $app = Start-Process (Join-Path $installed.InstallLocation 'yomde.exe') -ArgumentList "`"$sample`"" -PassThru
     Start-Sleep -Seconds 8
     if ($app.HasExited) { throw "yomde.exe exited with $($app.ExitCode)." }
+    if ($Screenshot) {
+        Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+        $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+        $bitmap = New-Object Drawing.Bitmap $screen.Width, $screen.Height
+        [Drawing.Graphics]::FromImage($bitmap).CopyFromScreen($screen.Location, [Drawing.Point]::Empty, $screen.Size)
+        $bitmap.Save($Screenshot)
+    }
     Stop-Process -Id $app.Id
     'App starts.'
 
