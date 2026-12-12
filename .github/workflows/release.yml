@@ -59,7 +59,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'The installer did not build.' }
 
           $setup = (Resolve-Path "release\YOMDE-$env:VERSION-Setup.exe").Path
-          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\signtool.exe" | Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1 -ExpandProperty FullName
           $signed = $false
           foreach ($server in 'http://timestamp.digicert.com', 'http://timestamp.sectigo.com') {
             & $signtool sign /fd SHA256 /f build\release.pfx /p $env:PFX_PASSWORD /tr $server /td SHA256 $setup

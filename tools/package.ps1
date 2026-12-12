@@ -43,8 +43,9 @@ Copy-Item LICENSE "$layout\LICENSE.txt"
 Copy-Item THIRD-PARTY-NOTICES.md $layout
 (Get-Content packaging\AppxManifest.xml -Raw).Replace('Version="0.0.0.0"', "Version=""$Version.0""") | Set-Content "$layout\AppxManifest.xml" -Encoding utf8
 
-$kit = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64" -Directory | Sort-Object Name -Descending | Select-Object -First 1
-if (-not $kit) { throw 'No Windows SDK found.' }
+$kit = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\makeappx.exe" |
+    Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1 -ExpandProperty Directory
+if (-not $kit) { throw 'No Windows SDK with makeappx found.' }
 $msix = Join-Path $build 'YOMDE.msix'
 & "$($kit.FullName)\makeappx.exe" pack /o /d $layout /p $msix
 if ($LASTEXITCODE -ne 0) { throw 'makeappx failed.' }
