@@ -35,8 +35,10 @@ try {
     'App starts.'
 
     $exiftool = Join-Path $installed.InstallLocation 'exiftool\exiftool.exe'
-    $version = & $exiftool -ver
-    if ($LASTEXITCODE -ne 0) { throw 'The bundled ExifTool does not run.' }
+    $out = Join-Path ([IO.Path]::GetTempPath()) 'yomde-exiftool.txt'
+    $p = Start-Process $exiftool -ArgumentList '-ver' -RedirectStandardOutput $out -NoNewWindow -Wait -PassThru
+    $version = (Get-Content $out -Raw).Trim()
+    if ($p.ExitCode -ne 0 -or -not $version) { throw 'The bundled ExifTool does not run.' }
     "Bundled ExifTool $version runs."
 }
 finally {
