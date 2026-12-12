@@ -120,7 +120,8 @@ pub fn streams(path: &Path) -> io::Result<Vec<Stream>> {
         let len = data.cStreamName.iter().position(|&c| c == 0).unwrap_or(data.cStreamName.len());
         let raw = String::from_utf16_lossy(&data.cStreamName[..len]);
         // ":Zone.Identifier:$DATA"; the unnamed "::$DATA" is the file's content.
-        let name = raw.trim_start_matches(':').trim_end_matches(":$DATA").to_owned();
+        let name = raw.strip_suffix(":$DATA").unwrap_or(&raw);
+        let name = name.strip_prefix(':').unwrap_or(name).to_owned();
         if !name.is_empty() {
             found.push((name, data.StreamSize as u64));
         }
