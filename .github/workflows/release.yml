@@ -1,0 +1,129 @@
+name: Release
+
+# Builds, signs, checks and publishes YOMDE when a version tag is pushed:
+#   git tag v0.0.1 && git push origin v0.0.1
+# The tag must match the version in Cargo.toml and .github/release-notes/<tag>.md must exist.
+# Signing uses the RELEASE_PFX_BASE64 and RELEASE_PFX_PASSWORD secrets (subject CN=MyDrift).
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the version
+        shell: pwsh
+        run: |
+          $tag = '${{ github.ref_name }}'
+          $version = $tag.TrimStart('v')
+          $declared = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ($declared -ne $version) { throw "The tag says $version but Cargo.toml says $declared." }
+          if (-not (Test-Path ".github/release-notes/$tag.md")) { throw "Release notes .github/release-notes/$tag.md are missing." }
+          "VERSION=$version" >> $env:GITHUB_ENV
+
+      - name: Restore the signing certificate
+        shell: pwsh
+        env:
+          PFX: ${{ secrets.RELEASE_PFX_BASE64 }}
+        run: |
+          New-Item -ItemType Directory -Force build | Out-Null
+          [IO.File]::WriteAllBytes("$PWD\build\release.pfx", [Convert]::FromBase64String($env:PFX))
+
+      - name: Build, pack and sign
+        shell: pwsh
+        env:
+          PFX_PASSWORD: ${{ secrets.RELEASE_PFX_PASSWORD }}
+        run: ./tools/package.ps1 -Version $env:VERSION -CertificatePath build\release.pfx -CertificatePassword $env:PFX_PASSWORD
+
+      - name: Install the package and activate the menu handler
+        shell: pwsh
+        run: ./tools/check-install.ps1 -Package build\YOMDE.msix -Certificate build\YOMDE.cer
+
+      - name: Build and sign the installer
+        shell: pwsh
+        env:
+          PFX_PASSWORD: ${{ secrets.RELEASE_PFX_PASSWORD }}
+        run: |
+          $thumbprint = (New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 (Resolve-Path build\YOMDE.cer).Path).Thumbprint
+          choco install innosetup -y --no-progress | Out-Null
+          $iscc = Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup *\ISCC.exe", "$env:ProgramFiles\Inno Setup *\ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $iscc) { throw 'Inno Setup did not install.' }
+          & $iscc /Q "/DAppVersion=$env:VERSION" "/DPayload=$PWD\build" "/DThumbprint=$thumbprint" packaging\YOMDE.iss
+          if ($LASTEXITCODE -ne 0) { throw 'The installer did not build.' }
+
+          $setup = (Resolve-Path "release\YOMDE-$env:VERSION-Setup.exe").Path
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          $signed = $false
+          foreach ($server in 'http://timestamp.digicert.com', 'http://timestamp.sectigo.com') {
+            & $signtool sign /fd SHA256 /f build\release.pfx /p $env:PFX_PASSWORD /tr $server /td SHA256 $setup
+            if ($LASTEXITCODE -eq 0) { $signed = $true; break }
+          }
+          if (-not $signed) { throw 'The installer could not be signed.' }
+          Copy-Item build\YOMDE.msix "release\YOMDE-$env:VERSION-x64.msix"
+
+      - name: Install and uninstall with the installer
+        shell: pwsh
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP 'setup.log'
+          $p = Start-Process "release\YOMDE-$env:VERSION-Setup.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$log`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content $log; throw "Setup exited with $($p.ExitCode)." }
+          if (-not (Get-AppxPackage -Name MyDrift.YOMDE)) { Get-Content $log; throw 'Setup finished but YOMDE is not installed.' }
+          'Installed.'
+          $uninstaller = Get-ChildItem "$env:ProgramFiles\YOMDE" -Filter 'unins*.exe' | Select-Object -First 1
+          $p = Start-Process $uninstaller.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Uninstall exited with $($p.ExitCode)." }
+          Start-Sleep -Seconds 5
+          if (Get-AppxPackage -Name MyDrift.YOMDE) { throw 'Uninstall finished but YOMDE is still installed.' }
+          'Uninstalled cleanly.'
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: release/*
+
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y libimage-exiftool-perl
+      - run: cargo test --locked -- --include-ignored
+      - run: cargo build --release --locked
+      - name: Pack
+        run: |
+          version='${{ github.ref_name }}'
+          version="${version#v}"
+          dir="yomde-$version-linux-x86_64"
+          mkdir -p "release/$dir"
+          cp target/release/yomde LICENSE THIRD-PARTY-NOTICES.md README.md "release/$dir/"
+          tar -C release -czf "release/$dir.tar.gz" "$dir"
+          rm -r "release/$dir"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: release/*
+
+  publish:
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: release
+          merge-multiple: true
+      - name: Checksums and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag='${{ github.ref_name }}'
+          cd release
+          sha256sum * > "YOMDE-${tag#v}-checksums.txt"
+          cat "YOMDE-${tag#v}-checksums.txt"
+          gh release create "$tag" --title "YOMDE ${tag#v}" --notes-file "../.github/release-notes/$tag.md" *
