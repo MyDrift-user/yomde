@@ -56,7 +56,7 @@ struct Loaded {
     size: u64,
     times: native::Times,
     attributes: u32,
-    tags: Result<Vec<exif::Tag>, String>,
+    tags: Result<exif::Embedded, String>,
     streams: Result<Vec<native::Stream>, String>,
 }
 
@@ -69,6 +69,12 @@ fn load(path: &Path) -> Result<Loaded, String> {
         let streams = s.spawn(|| native::streams(path).map_err(|e| e.to_string()));
         (exif::read(path), streams.join().unwrap_or_else(|_| Err("Could not read streams".into())))
     });
+    // Reading the content moves the accessed date; put it back, so opening a file (or the reload
+    // after Save) does not change it.
+    let accessed = m.accessed().ok();
+    if accessed.is_some() && std::fs::metadata(path).ok().and_then(|a| a.accessed().ok()) != accessed {
+        let _ = native::set_times(path, &[None, None, accessed]);
+    }
     Ok(Loaded { size: m.len(), times: native::times(&m), attributes: native::attributes(&m), tags, streams })
 }
 
@@ -170,6 +176,8 @@ struct App {
     attributes: u32,
     tags: Vec<TagRow>,
     tags_error: Option<String>,
+    /// Whether ExifTool can write this kind of file, so tags can be added.
+    tags_writable: bool,
     strip: bool,
     filter: String,
     new_key: String,
@@ -186,7 +194,14 @@ fn format_time(t: Option<SystemTime>) -> String {
 
 fn parse_time(s: &str) -> Option<SystemTime> {
     let n = NaiveDateTime::parse_from_str(s.trim(), TIME_FORMAT).ok()?;
-    Local.from_local_datetime(&n).earliest().map(SystemTime::from)
+    // Only the exact form shown, so a year missing a digit ("026") is not taken as year 26.
+    if n.format(TIME_FORMAT).to_string() != s.trim() {
+        return None;
+    }
+    let secs = Local.from_local_datetime(&n).earliest()?.timestamp();
+    let d = std::time::Duration::from_secs(secs.unsigned_abs());
+    // Checked: SystemTime on Windows starts in 1601, and chrono's From panics below that.
+    if secs >= 0 { SystemTime::UNIX_EPOCH.checked_add(d) } else { SystemTime::UNIX_EPOCH.checked_sub(d) }
 }
 
 fn size_text(n: u64) -> String {
@@ -212,6 +227,7 @@ impl App {
             attributes: 0,
             tags: vec![],
             tags_error: None,
+            tags_writable: false,
             strip: false,
             filter: String::new(),
             new_key: String::new(),
@@ -252,14 +268,16 @@ impl App {
         self.new_value.clear();
         self.new_stream.clear();
         (self.tags, self.tags_error) = match &l.tags {
-            Ok(t) => (
-                t.iter()
+            Ok(e) => (
+                e.tags
+                    .iter()
                     .map(|t| TagRow { key: t.key.clone(), original: Some(t.value.clone()), value: t.value.clone(), editable: t.editable, deleted: false })
                     .collect(),
                 None,
             ),
             Err(e) => (vec![], Some(e.clone())),
         };
+        self.tags_writable = matches!(&l.tags, Ok(e) if e.writable);
         // What can be changed first; the read-only description of the container after it.
         self.tags.sort_by_key(|t| !t.editable);
         (self.streams, self.streams_error) = match &l.streams {
@@ -425,7 +443,7 @@ impl App {
         }
         egui::Panel::bottom("add").show_separator_line(false).frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(0, 8))).show(ui, |ui| {
             ui.horizontal(|ui| {
-                let remove_all = ui.add_enabled(!self.tags.is_empty() && !self.strip, egui::Button::new("Remove all"));
+                let remove_all = ui.add_enabled(self.tags.iter().any(|t| t.editable) && !self.strip, egui::Button::new("Remove all"));
                 if remove_all.on_hover_text("Strip every embedded tag that can be removed").clicked() {
                     self.strip = true;
                     for t in self.tags.iter_mut().filter(|t| t.editable) {
@@ -433,7 +451,7 @@ impl App {
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let ok = !self.new_key.trim().is_empty();
+                    let ok = self.tags_writable && !self.new_key.trim().is_empty();
                     if ui.add_enabled(ok, egui::Button::new("Add")).on_hover_text("Add the tag, or set it if it exists").clicked() {
                         let key = self.new_key.trim().to_owned();
                         let value = std::mem::take(&mut self.new_value);
@@ -442,13 +460,18 @@ impl App {
                                 t.value = value;
                                 t.deleted = false;
                             }
-                            None => self.tags.push(TagRow { key, original: None, value, editable: true, deleted: false }),
+                            None => {
+                                // With the other editable tags, not below the read-only ones out of sight.
+                                let at = self.tags.iter().position(|t| !t.editable).unwrap_or(self.tags.len());
+                                self.tags.insert(at, TagRow { key, original: None, value, editable: true, deleted: false });
+                            }
                         }
                         self.new_key.clear();
                     }
-                    ui.add(egui::TextEdit::singleline(&mut self.new_value).hint_text("Value").desired_width(ui.available_width() * 0.55));
-                    ui.add(egui::TextEdit::singleline(&mut self.new_key).hint_text("Tag").desired_width(ui.available_width()))
-                        .on_hover_text("An ExifTool tag name, with or without its group: Artist, XMP-dc:Title, ID3:Album");
+                    ui.add_enabled(self.tags_writable, egui::TextEdit::singleline(&mut self.new_value).hint_text("Value").desired_width(ui.available_width() * 0.55));
+                    ui.add_enabled(self.tags_writable, egui::TextEdit::singleline(&mut self.new_key).hint_text("Tag").desired_width(ui.available_width()))
+                        .on_hover_text("An ExifTool tag name, with or without its group: Artist, XMP-dc:Title, IPTC:Keywords")
+                        .on_disabled_hover_text("ExifTool can read this kind of file but not write it");
                 });
             });
         });
@@ -721,5 +744,17 @@ mod tests {
         let t = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
         assert_eq!(parse_time(&format_time(Some(t))), Some(t));
         assert_eq!(parse_time("2024-13-01 00:00:00"), None);
+        let old = SystemTime::UNIX_EPOCH - std::time::Duration::from_secs(86_400 * 365);
+        assert_eq!(parse_time(&format_time(Some(old))), Some(old));
+    }
+
+    #[test]
+    fn short_years_and_years_before_1601_are_rejected() {
+        // Deleting one digit of "2026" while typing gives year 26.
+        assert_eq!(parse_time("026-12-13 20:02:24"), None);
+        assert_eq!(parse_time("2026-1-13 20:02:24"), None);
+        if cfg!(windows) {
+            assert_eq!(parse_time("1600-12-31 00:00:00"), None);
+        }
     }
 }

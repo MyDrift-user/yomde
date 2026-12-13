@@ -3580,7 +3580,7 @@ dependencies = [
 
 [[package]]
 name = "yomde"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "chrono",
  "eframe",
@@ -3593,7 +3593,7 @@ dependencies = [
 
 [[package]]
 name = "yomde-shell"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "windows 0.101.0",
  "windows-core 0.101.0",

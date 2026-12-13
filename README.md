@@ -23,7 +23,7 @@ YOMDE does, but it does it for everything a file carries:
 
 | Tab | What it edits |
 | --- | --- |
-| **Embedded** | Every tag stored inside the file: EXIF, XMP, IPTC, GPS, maker notes, ID3, Vorbis comments, QuickTime and MP4 atoms, PDF info, Office document properties and hundreds of formats more. Edit, remove, add any tag by name, or strip everything at once. |
+| **Embedded** | Every tag stored inside the file: EXIF, XMP, IPTC, GPS, maker notes, ID3, Vorbis comments, QuickTime and MP4 atoms, PDF info, Office document properties and hundreds of formats more. In the files ExifTool can write (JPEG, PNG, TIFF, WebP, HEIC, camera RAW, PDF, MP4, MOV and more), edit, remove, add any tag by name, or strip everything at once. Tags it cannot write, and files such as MP3, FLAC or Office documents, are shown read-only. |
 | **File** | Created, modified and accessed dates; on Windows the attributes (read-only, hidden, system, archive, not content indexed, temporary, offline); on Linux the permissions. |
 | **Streams** (Windows) | NTFS alternate data streams, such as `Zone.Identifier`, the "downloaded from the internet" mark. View, edit, remove, add. |
 | **Extended attributes** (Linux) | The file's xattrs, such as `user.xdg.origin.url`. View, edit, remove, add. |
